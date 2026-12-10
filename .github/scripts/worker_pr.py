@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -933,11 +934,26 @@ def main():
 </details>
 
 🤖 이 PR은 사용자가 승인 버튼을 누를 때만 병합합니다. 문제가 있으면 이 브랜치를 지우면 됩니다."""
-        pr = gh_api(
-            "POST",
-            "pulls",
-            {"title": plan["pr_title"], "head": branch, "base": "main", "body": pr_body},
-        )
+        try:
+            pr = gh_api(
+                "POST",
+                "pulls",
+                {"title": plan["pr_title"], "head": branch, "base": "main", "body": pr_body},
+            )
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                # 기본값이 꺼져 있는 저장소가 흔하다(2026-12 확인: 주력 레포 6곳 모두 꺼져 있었음).
+                comment_on_issue(
+                    "🤖 ❌ **PR 생성 중단** — 브랜치는 올렸지만 PR 생성 권한이 없습니다(HTTP 403).\n\n"
+                    "저장소 **Settings → Actions → General → Allow GitHub Actions to create "
+                    "and approve pull requests** 를 켜 주세요. 그 뒤 같은 브랜치에서 다시 요청하거나 "
+                    "GitHub의 Compare 화면에서 직접 PR을 열면 됩니다.\n\n"
+                    f"- 브랜치: `{branch}` (이미 푸시됨)\n"
+                    f"- 제목: {plan['pr_title']}\n"
+                    f"- 수정: {', '.join(changed_paths)}"
+                )
+                return 1
+            raise
         pr_no = pr.get("number")
         pr_url = pr.get("html_url") or f"https://github.com/{env('GITHUB_REPOSITORY')}/pull/{pr_no}"
 
@@ -949,7 +965,7 @@ def main():
             f"- 수정: {', '.join(changed_paths)}\n\n"
             f"{plan['summary']}\n\n"
             f"<details><summary>무료 AI 체인 시도 결과</summary>\n\n`{free_ai.attempts_line(attempts)}`\n\n</details>\n\n"
-            "`main`에는 직접 푸시하지 않았습니다. 미리보기로 확인한 뒤 승인(병합)해 주세요."
+            "`main`에는 직접 푸시하지 않았습니다. 변경 내용을 확인한 뒤 승인(병합)해 주세요."
         )
         print("Created PR", pr_no, pr_url)
         return 0
