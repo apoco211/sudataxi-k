@@ -4273,9 +4273,13 @@ const targetCell=(cellRef||getAutoMonthlyCell()).trim(); if(!targetCell){ showTo
     return handleBoarding(e, isHighValue);
   }
 
-  function handleBoarding(e, isHighValue = false) {
+  // v8.17.13: opts(선택) - A25 미터 이벤트 지연 수신 보정용 { eventTimestamp, skipGps, coords }. 수동 승차는 기존처럼 (e, isHighValue)로만 호출됨.
+  function handleBoarding(e, isHighValue = false, opts = {}) {
     try { if (e) { e.preventDefault(); e.stopPropagation(); } } catch(err) {}
     const now = Date.now();
+    const _evTsNum = (opts && opts.eventTimestamp !== undefined && opts.eventTimestamp !== null) ? Number(opts.eventTimestamp) : 0;
+    const _evTs = (isFinite(_evTsNum) && _evTsNum > 0) ? _evTsNum : 0;
+    const _stateTs = _evTs || now; // 실제 승차 시각 보존 (지연 수신이면 data.timestamp)
     if (now < _boardingLockUntil) return;
     if (now - _lastBoardingAction < 800) return;
     _lastBoardingAction = now;
@@ -4286,8 +4290,8 @@ const targetCell=(cellRef||getAutoMonthlyCell()).trim(); if(!targetCell){ showTo
     // v8.9.80: 휴식모드에서도 바로 승차로 전환 + 위치저장 보장
     if (drivingState.isBreak) {
       drivingState.isBreak = false;
-      drivingState.stateStartTime = Date.now();
-      if(typeof showToast==='function') showToast('☕ 휴식 종료 → 🙋 승차 (위치저장)');
+      drivingState.stateStartTime = _stateTs;
+      if(typeof showToast==='function') showToast((opts && opts.skipGps) ? '☕ 휴식 종료 → 🙋 승차 (지연 · 위치 보류)' : '☕ 휴식 종료 → 🙋 승차 (위치저장)');
       try{ if(typeof saveDrivingState==='function') saveDrivingState(); }catch(e){}
     }
     // v8.16.38: 승차 즉시 돌던 연산 취소 (하차 후 겹침 방지)
@@ -4298,10 +4302,10 @@ const targetCell=(cellRef||getAutoMonthlyCell()).trim(); if(!targetCell){ showTo
     const bottomBoardBtn = document.getElementById('btn-bottom-board');
     if (bottomBoardBtn) { bottomBoardBtn.style.pointerEvents = 'none'; }
     if (typeof saveCurrentCallLocation === 'function') {
-      saveCurrentCallLocation(isHighValue);
+      saveCurrentCallLocation(isHighValue, opts);
     } else {
       drivingState.isPassengerBoarded = true; 
-      drivingState.stateStartTime = Date.now();
+      drivingState.stateStartTime = _stateTs;
       updateDrivingUI(); 
       saveDrivingState();
       showToast(isHighValue ? '🔥 고단가 콜 승차 처리되었습니다.' : '🙋 승차 처리되었습니다.');
@@ -4317,9 +4321,12 @@ const targetCell=(cellRef||getAutoMonthlyCell()).trim(); if(!targetCell){ showTo
 
 
   let _alightingLockUntil = 0;
-  function handleAlighting(e) {
+  // v8.17.13: opts(선택) - A25 미터 이벤트 지연 수신 보정용 { eventTimestamp } (기존 (e) 호출과 하위 호환)
+  function handleAlighting(e, opts = {}) {
     try { if (e) { e.preventDefault(); e.stopPropagation(); } } catch(err) {}
     const now = Date.now();
+    const _evTsNum = (opts && opts.eventTimestamp !== undefined && opts.eventTimestamp !== null) ? Number(opts.eventTimestamp) : 0;
+    const _evTs = (isFinite(_evTsNum) && _evTsNum > 0) ? _evTsNum : 0;
     if (now < _alightingLockUntil) return;
     _alightingLockUntil = now + 1500;
     if (!drivingState.isDriving || drivingState.isBreak || !drivingState.isPassengerBoarded) { _alightingLockUntil = 0; return; }
@@ -4327,7 +4334,7 @@ const targetCell=(cellRef||getAutoMonthlyCell()).trim(); if(!targetCell){ showTo
     const bottomAlightBtn = document.getElementById('btn-bottom-alight');
     if (alightBtn) { alightBtn.disabled = true; alightBtn.style.pointerEvents = 'none'; }
     if (bottomAlightBtn) { bottomAlightBtn.disabled = true; bottomAlightBtn.style.pointerEvents = 'none'; }
-    drivingState.isPassengerBoarded = false; drivingState.stateStartTime = Date.now();
+    drivingState.isPassengerBoarded = false; drivingState.stateStartTime = _evTs || Date.now();
     try{ _searchCancelled = false; }catch(e){}
     updateDrivingUI(); saveDrivingState();
     try{ flushDrivingPersist(true); }catch(e){} // v8.17.6: 하차 시점 기록 즉시 저장
@@ -7153,13 +7160,30 @@ async function getKakaoPlaceName(lat, lng) {
     }catch(e){ return 0; }
   }
 
-  async function saveCurrentCallLocation(isHighValue = false) {
+  async function saveCurrentCallLocation(isHighValue = false, opts = {}) {
     // v8.14.89: 하단 승차 누르면 대시보드 승차도 같이 동작 - 이 함수가 유일한 저장 경로. GPS 실패/이미 승차 중이어도 저장 보장.
+    // v8.17.13: opts(선택) - A25 지연 수신 보정 { eventTimestamp, skipGps, coords }. 수동 승차는 opts 없이 호출되어 기존과 동일.
     var _saveErr = null;
     var _pos = null;
+    var _evTsNum = (opts && opts.eventTimestamp !== undefined && opts.eventTimestamp !== null) ? Number(opts.eventTimestamp) : 0;
+    var _evTs = (isFinite(_evTsNum) && _evTsNum > 0) ? _evTsNum : 0;
+    var _skipGps = !!(opts && opts.skipGps);
+    var _evCoords = (opts && opts.coords && isFinite(Number(opts.coords.lat)) && isFinite(Number(opts.coords.lng))) ? {lat: Number(opts.coords.lat), lng: Number(opts.coords.lng)} : null;
+    // v8.17.13: 30초 넘게 지연된 A25 승차이고 좌표도 없으면 달리는 중인 현재 GPS를 승차 위치로 저장하지 않는다 (승차 상태·시각만 반영)
+    if (_skipGps && !_evCoords) {
+      try{
+        drivingState.isPassengerBoarded = true;
+        drivingState.isBreak = false;
+        drivingState.stateStartTime = _evTs || Date.now();
+        if(typeof updateDrivingUI==='function') updateDrivingUI();
+        if(typeof saveDrivingState==='function') saveDrivingState();
+      }catch(e){}
+      return;
+    }
     try{
-      // 1) 위치 확보: currentPos -> A25 센터 -> 마지막 위치 -> GPS 재시도 -> 기본값. 실패해도 return 하지 않음.
-      if (typeof currentPos !== 'undefined' && currentPos && currentPos.lat) { _pos = {lat: currentPos.lat, lng: currentPos.lng}; }
+      // 1) 위치 확보: 이벤트 좌표(opts.coords) -> currentPos -> A25 센터 -> 마지막 위치 -> GPS 재시도 -> 기본값. 실패해도 return 하지 않음.
+      if (_evCoords) { _pos = {lat: _evCoords.lat, lng: _evCoords.lng}; }
+      if (!_pos && typeof currentPos !== 'undefined' && currentPos && currentPos.lat) { _pos = {lat: currentPos.lat, lng: currentPos.lng}; }
       if (!_pos) {
         try{
           if (typeof window._a25Center !== 'undefined' && window._a25Center && window._a25Center.lat) { _pos = {lat: window._a25Center.lat, lng: window._a25Center.lng}; }
@@ -7184,7 +7208,8 @@ async function getKakaoPlaceName(lat, lng) {
         }catch(e){ console.warn('GPS fail, fallback to default - v8.14.89', e); }
       }
       if (!_pos) { _pos = {lat: 37.3912, lng: 126.9498}; try{ if(typeof showToast==='function') showToast('⚠️ GPS 없음 - 마지막/기본 위치로 저장'); }catch(e){} }
-      try{ currentPos = {lat: _pos.lat, lng: _pos.lng}; }catch(e){}
+      // v8.17.13: 이벤트 좌표로 저장할 때는 실시간 현재위치(currentPos)를 덮어쓰지 않는다
+      if (!_evCoords) { try{ currentPos = {lat: _pos.lat, lng: _pos.lng}; }catch(e){} }
       try{ localStorage.setItem('sudataxi_last_pos', JSON.stringify({lat: _pos.lat, lng: _pos.lng, at: Date.now()})); }catch(e){}
 
       // 2) 지명: 실패해도 저장 멈추지 않음
@@ -7199,8 +7224,8 @@ async function getKakaoPlaceName(lat, lng) {
       // 3) 저장: JSON 파싱 실패해도 빈 배열로 복구해서 저장 보장
       var logs = [];
       try{ logs = JSON.parse(localStorage.getItem('sudataxi_call_logs') || '[]'); if(!Array.isArray(logs)) logs = []; }catch(e){ logs = []; }
-      var _nowIso = new Date().toISOString();
-      var _nowMs = Date.now();
+      var _nowMs = _evTs || Date.now();
+      var _nowIso = new Date(_nowMs).toISOString();
       logs.push({
         id: 'log_' + _nowMs,
         timestamp: _nowIso,
@@ -7226,11 +7251,12 @@ async function getKakaoPlaceName(lat, lng) {
     try{
       drivingState.isPassengerBoarded = true;
       drivingState.isBreak = false;
-      drivingState.stateStartTime = Date.now();
+      drivingState.stateStartTime = _evTs || Date.now();
       if(typeof updateDrivingUI==='function') updateDrivingUI();
       if(typeof saveDrivingState==='function') saveDrivingState();
     }catch(e){}
-    try{ if(typeof showToast==='function') showToast(_saveErr ? '⚠️ 위치 저장 실패 - 상태만 승차로 전환' : (isHighValue ? '🔥 고단가 콜 승차 처리되었습니다.' : '🙋 승차 처리되었습니다.')); }catch(e){}
+    // v8.17.13: A25 이벤트(opts.eventTimestamp)로 들어온 경우엔 미터 핸들러가 띄우는 안내 토스트를 덮지 않는다
+    try{ if(typeof showToast==='function'){ if(_saveErr) showToast('⚠️ 위치 저장 실패 - 상태만 승차로 전환'); else if(!_evTs) showToast(isHighValue ? '🔥 고단가 콜 승차 처리되었습니다.' : '🙋 승차 처리되었습니다.'); } }catch(e){}
     try{ if(typeof executeAutoBackup==='function') executeAutoBackup(); }catch(e){}
   }
 
@@ -9023,14 +9049,17 @@ function exportCallLogs() {
     }catch(e){}
   };
   if(typeof window.startTimerInternal==='function'){ window.startTimerInternal=window.startTimerInternalV2; }
-  window.handleAlighting=function(e){
+  // v8.17.13: opts(선택) - A25 지연 수신 시 실제 하차 시각 보존 { eventTimestamp } (기존 (e) 호출과 하위 호환)
+  window.handleAlighting=function(e, opts){
     try{ if(e){ e.preventDefault(); e.stopPropagation(); } }catch(err){}
+    var _evTsNum = (opts && opts.eventTimestamp !== undefined && opts.eventTimestamp !== null) ? Number(opts.eventTimestamp) : 0;
+    var _evTs = (isFinite(_evTsNum) && _evTsNum > 0) ? _evTsNum : 0;
     if(typeof drivingState!=='undefined'){
       if(!drivingState.isDriving || drivingState.isBreak || !drivingState.isPassengerBoarded){
         if(typeof showToast==='function') showToast('⚠️ 하차할 고객이 없습니다.');
         return;
       }
-      drivingState.isPassengerBoarded=false; drivingState.stateStartTime=Date.now();
+      drivingState.isPassengerBoarded=false; drivingState.stateStartTime=_evTs || Date.now();
       if(typeof updateDrivingUI==='function') updateDrivingUI();
       if(typeof saveDrivingState==='function') saveDrivingState();
     }
@@ -10816,9 +10845,24 @@ function handleMeterEvent(data){
   if(ts === lastMeterTimestamp && ts !== 0) return;
   lastMeterTimestamp = ts || Date.now();
   try{ localStorage.setItem(METER_LAST_TS_KEY, String(lastMeterTimestamp)); }catch(e){}
+  // v8.17.13: 지연 수신 보정 - 30초 넘게 늦게 도착한 이벤트는 발생 시각을 보존하고,
+  // 좌표가 없으면 달리는 중인 현재 GPS를 승차 위치로 저장하지 않는다 (위치 보류).
+  const ageMs = ts ? Math.max(0, Date.now() - ts) : 0;
+  const isStale = ts > 0 && ageMs > 30000;
+  const staleSec = isStale ? Math.max(1, Math.round(ageMs / 1000)) : 0;
+  const latRaw = (data.lat !== undefined && data.lat !== null && data.lat !== '') ? data.lat : data.latitude;
+  const lngRaw = (data.lng !== undefined && data.lng !== null && data.lng !== '') ? data.lng : data.longitude;
+  const latN = (latRaw !== undefined && latRaw !== null && latRaw !== '') ? Number(latRaw) : NaN;
+  const lngN = (lngRaw !== undefined && lngRaw !== null && lngRaw !== '') ? Number(lngRaw) : NaN;
+  const hasCoords = isFinite(latN) && isFinite(lngN) && latN !== 0 && lngN !== 0;
+  const evOpts = { eventTimestamp: ts, skipGps: isStale && !hasCoords, coords: hasCoords ? { lat: latN, lng: lngN } : null };
   if(data.event === 'board' && data.autoBoard){
-    try{ if(typeof handleBoarding === 'function') handleBoarding(); }catch(e){}
-    if(typeof showToast === 'function') showToast('🙋 A25 승차 감지');
+    try{ if(typeof handleBoarding === 'function') handleBoarding(null, false, evOpts); }catch(e){}
+    if(typeof showToast === 'function'){
+      if(!isStale) showToast('🙋 A25 승차 감지');
+      else if(evOpts.skipGps) showToast('🙋 A25 승차 (지연 ' + staleSec + '초 · 위치 보류)');
+      else showToast('🙋 A25 승차 (지연 ' + staleSec + '초 · 위치 보정)');
+    }
   } else if(data.event === 'payment' && data.autoAlight){
     var rev = 0;
     if(data.rev){
@@ -10835,8 +10879,8 @@ function handleMeterEvent(data){
         try{ if(typeof calculateDailyRevenue === 'function') calculateDailyRevenue(); }catch(e){}
       }catch(e){}
     }
-    try{ if(typeof handleAlighting === 'function') handleAlighting(); }catch(e){}
-    if(typeof showToast === 'function') showToast('👋 A25 하차 +' + rev.toLocaleString() + '원');
+    try{ if(typeof handleAlighting === 'function') handleAlighting(null, evOpts); }catch(e){}
+    if(typeof showToast === 'function') showToast('👋 A25 하차 +' + rev.toLocaleString() + '원' + (isStale ? ' (지연 ' + staleSec + '초)' : ''));
   }
 }
 function startMeterEventListener(){
@@ -10845,9 +10889,16 @@ function startMeterEventListener(){
     const data = await fetchMeterEvent();
     if(data) handleMeterEvent(data);
   };
+  window._meterPollNow = poll;
   poll();
   meterEventTimer = setInterval(poll, 3000);
 }
+// v8.17.13: 백그라운드에서 앱으로 돌아오자마자 3초 기다리지 않고 즉시 1회 확인 (중복 처리는 같은 timestamp 방지로 그대로 막힘)
+try{
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'visible' && typeof window._meterPollNow === 'function'){ try{ window._meterPollNow(); }catch(e){} }
+  });
+}catch(e){}
 
 (function initA25FirebaseOnLoad(){
   const run = ()=>{
