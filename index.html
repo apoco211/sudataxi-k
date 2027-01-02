@@ -10857,6 +10857,13 @@ function handleMeterEvent(data){
   const hasCoords = isFinite(latN) && isFinite(lngN) && latN !== 0 && lngN !== 0;
   const evOpts = { eventTimestamp: ts, skipGps: isStale && !hasCoords, coords: hasCoords ? { lat: latN, lng: lngN } : null };
   if(data.event === 'board' && data.autoBoard){
+    // v8.17.14: 운행 시작 전 A25 승차(board) 신호 무시 가드 — '▶️ 운행 시작'으로 운행 중(drivingState.isDriving)이 되기 전에는
+    // A25 승차 신호를 받아도 자동 운행 시작·승차 처리하지 않는다 (탑승 전 오작동 방지).
+    // 같은 timestamp 는 위에서 이미 처리 완료로 기록되므로, 나중에 운행을 시작해도 무시한 신호가 다시 처리되지 않는다.
+    if(typeof drivingState === 'undefined' || !drivingState || !drivingState.isDriving){
+      if(typeof showToast === 'function') showToast('⏸ 운행 시작 전 - A25 승차 신호 무시');
+      return;
+    }
     try{ if(typeof handleBoarding === 'function') handleBoarding(null, false, evOpts); }catch(e){}
     if(typeof showToast === 'function'){
       if(!isStale) showToast('🙋 A25 승차 감지');
